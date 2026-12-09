@@ -3,6 +3,9 @@ const companyInput = document.getElementById("company");
 const clearCompany = document.getElementById("clear-company");
 const suggestions = document.getElementById("suggestions");
 const companyChosen = document.getElementById("company-chosen");
+const partyField = document.getElementById("party-field");
+const partyInput = document.getElementById("party-keyword");
+const partyNote = document.getElementById("party-note");
 const fromInput = document.getElementById("from-date");
 const toInput = document.getElementById("to-date");
 const minInput = document.getElementById("min-size");
@@ -145,6 +148,7 @@ function selectCompany(company) {
   renderChosen();
   hideSuggestions();
   picker.hidden = true;
+  syncSearchFields("company");
   companyInput.focus();
 }
 
@@ -157,12 +161,14 @@ function settleTerm(term, company) {
   resolvedByTerm.set(company.name.toLowerCase(), company);
   renderChosen();
   picker.hidden = true;
+  syncSearchFields("company");
 }
 
 function adoptCompanies(list) {
   for (const company of list) resolvedByTerm.set(company.name.toLowerCase(), company);
   if (list.length) companyInput.value = list.map((company) => company.name).join("; ");
   renderChosen();
+  syncSearchFields("company");
 }
 
 function clearSelection() {
@@ -172,6 +178,7 @@ function clearSelection() {
   clearCompany.hidden = true;
   hideSuggestions();
   if (sinceListing) setMode(false);
+  else syncSearchFields("auto");
   updateListingNote();
 }
 
@@ -184,6 +191,7 @@ function hideSuggestions() {
 }
 
 companyInput.addEventListener("input", () => {
+  syncSearchFields("company");
   // A name that has been edited is no longer the one that was looked up.
   const live = new Set(splitTerms(companyInput.value).map((term) => term.toLowerCase()));
   for (const term of [...resolvedByTerm.keys()]) {
@@ -247,8 +255,66 @@ function setMode(listing) {
   modeRange.setAttribute("aria-pressed", String(!listing));
   rangeFrom.hidden = listing;
   rangeTo.hidden = listing;
+  syncSearchFields(listing ? "company" : "auto");
   updateListingNote();
 }
+
+const companyCombo = companyInput.closest(".combo");
+let partySectionSnapshot = null;
+let syncingSearch = false;
+
+function syncSearchFields(prefer) {
+  if (syncingSearch) return;
+  syncingSearch = true;
+  try {
+    const companyText = companyInput.value.trim();
+    const partyText = partyInput.value.trim();
+    if ((sinceListing || prefer === "company") && (companyText || sinceListing) && partyText) {
+      partyInput.value = "";
+    } else if (prefer === "party" && partyText && companyText) {
+      resolvedByTerm.clear();
+      companyInput.value = "";
+      companyChosen.hidden = true;
+      clearCompany.hidden = true;
+      hideSuggestions();
+    }
+
+    const companyFilled = companyInput.value.trim().length > 0;
+    const partyFilled = !sinceListing && partyInput.value.trim().length > 0;
+    companyInput.disabled = partyFilled;
+    if (companyCombo) companyCombo.classList.toggle("is-disabled", partyFilled);
+    partyInput.disabled = sinceListing || companyFilled;
+    partyField.classList.toggle("is-disabled", sinceListing || companyFilled);
+    partyNote.textContent = sinceListing
+      ? "Buyer and seller search is used with a custom date range, not Since listing."
+      : "A deal is kept when any buyer or seller contains this keyword.";
+
+    if (partyFilled && !partySectionSnapshot) {
+      partySectionSnapshot = {
+        deals: includeDeals.checked,
+        market: includeMarket.checked,
+        quarters: includeQuarters.checked,
+        news: includeNews.checked,
+      };
+      includeDeals.checked = true;
+      includeMarket.checked = false;
+      includeQuarters.checked = false;
+      includeNews.checked = false;
+      syncMarketColumnControls();
+    } else if (!partyFilled && partySectionSnapshot) {
+      includeDeals.checked = partySectionSnapshot.deals;
+      includeMarket.checked = partySectionSnapshot.market;
+      includeQuarters.checked = partySectionSnapshot.quarters;
+      includeNews.checked = partySectionSnapshot.news;
+      partySectionSnapshot = null;
+      syncMarketColumnControls();
+    }
+  } finally {
+    syncingSearch = false;
+  }
+}
+
+partyInput.addEventListener("input", () => syncSearchFields("party"));
 
 function updateListingNote() {
   if (!sinceListing) {
@@ -272,6 +338,11 @@ function updateListingNote() {
 
 modeRange.addEventListener("click", () => setMode(false));
 modeListing.addEventListener("click", () => {
+  if (partyInput.value.trim()) {
+    setStatus("Clear the buyer or seller search before searching since listing.", true);
+    partyInput.focus();
+    return;
+  }
   if (!companyInput.value.trim()) {
     setStatus("Name at least one company first to search since listing.", true);
     companyInput.focus();
@@ -436,6 +507,8 @@ function readQuery() {
   if (!sinceListing) {
     query.from_date = fromInput.value;
     query.to_date = toInput.value;
+    const party = partyInput.value.trim();
+    if (party) query.party_keyword = party;
   }
   return query;
 }
@@ -511,6 +584,9 @@ function renderSummary(data, chosen) {
     ["Threshold", `Rs ${data.min_deal_size_cr.toLocaleString("en-IN")} cr`],
     ["Self-trades excluded", data.self_trade_entities_excluded.toLocaleString("en-IN")],
   ];
+  if (data.party_keyword) {
+    entries.push(["Buyer / seller", data.party_keyword]);
+  }
   if (chosen.length === 1) {
     entries.unshift(["Company", `${chosen[0].name} (${chosen[0].ticker})`]);
   } else if (chosen.length > 1) {
@@ -789,17 +865,22 @@ function renderNews(articles, windowDays) {
 
 const DEAL_COLUMNS = 17;
 
-function renderRows(rows) {
+function renderRows(rows, partyKeyword) {
   tableBody.innerHTML = "";
   dealsNote.textContent =
     "Prev Close is the last NSE close before the trade date. Discount compares it with the deal's own weighted price, Deal Size divided by Quantity, so a block struck below the close reads positive. The month before the deal is the 30 calendar days ending at that same close.";
+  if (partyKeyword) {
+    dealsNote.textContent += ` Only deals with a buyer or seller matching "${partyKeyword}" are listed.`;
+  }
 
   if (!rows.length) {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
     cell.colSpan = DEAL_COLUMNS;
     cell.className = "empty";
-    cell.textContent = "No deals matched this search. Try a lower minimum deal size.";
+    cell.textContent = partyKeyword
+      ? `No deals at or above the minimum size have a buyer or seller matching "${partyKeyword}".`
+      : "No deals matched this search. Try a lower minimum deal size.";
     row.appendChild(cell);
     tableBody.appendChild(row);
     results.hidden = false;
@@ -1081,7 +1162,7 @@ form.addEventListener("submit", async (event) => {
     else quartersSection.hidden = true;
     if (sections.news) renderNews(data.news, data.news_window_days);
     else newsSection.hidden = true;
-    if (sections.deals) renderRows(data.rows);
+    if (sections.deals) renderRows(data.rows, data.summary && data.summary.party_keyword);
     else results.hidden = true;
     // Everything is pinned by now, so the download never has to resolve names again.
     lastQuery = { ...query, ...selectedSections() };

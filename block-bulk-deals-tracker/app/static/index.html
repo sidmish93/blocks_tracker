@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/styles.css?v=mktcols1" />
+    <link rel="stylesheet" href="/static/styles.css?v=party3" />
   </head>
   <body>
     <header class="masthead">
@@ -20,7 +20,7 @@
 
     <main>
       <form id="controls" class="panel">
-        <div class="row">
+        <div class="row align-start">
           <div class="field grow">
             <label for="company">Company <span class="label-hint">separate several with ;</span></label>
             <div class="combo">
@@ -36,6 +36,21 @@
               <ul id="suggestions" class="suggestions" hidden></ul>
             </div>
             <div id="company-chosen" class="chips" hidden></div>
+            <div class="field subsearch" id="party-field">
+              <label for="party-keyword">
+                Buyer or seller
+                <span class="label-hint">separate several with ; · custom range only</span>
+              </label>
+              <input
+                type="text"
+                id="party-keyword"
+                autocomplete="off"
+                placeholder="e.g. Alphawave"
+              />
+              <p id="party-note" class="hint">
+                A deal is kept when any buyer or seller contains this keyword.
+              </p>
+            </div>
           </div>
 
           <div class="field">
@@ -227,6 +242,6 @@
       </section>
     </main>
 
-    <script src="/static/app.js?v=mktcols1"></script>
+    <script src="/static/app.js?v=party4"></script>
   </body>
 </html>

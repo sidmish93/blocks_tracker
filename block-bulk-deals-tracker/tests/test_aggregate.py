@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import aggregate  # noqa: E402
-from app.aggregate import build_rows  # noqa: E402
+from app.aggregate import build_rows, filter_by_party, party_terms  # noqa: E402
 from app.sources import BLOCK, BULK, Leg  # noqa: E402
 
 # Keep these tests offline and deterministic: the synthetic scrips below are not
@@ -198,6 +198,84 @@ class RowPresentation(unittest.TestCase):
             0,
         )
         self.assertEqual(len(rows), 2)
+
+
+class PartyKeyword(unittest.TestCase):
+    def rows(self):
+        # FOUR is a Carlyle deal below the 50 cr bar, so it never reaches the keyword.
+        return build_rows(
+            [
+                leg("NSE", BLOCK, "SELL", 1_000_000, 1000, "THE CARLYLE GROUP", symbol="ONE"),
+                leg("NSE", BLOCK, "BUY", 1_000_000, 1000, "DOMESTIC MUTUAL FUND", symbol="ONE"),
+                leg("NSE", BLOCK, "SELL", 1_000_000, 1000, "BLACKSTONE", symbol="TWO"),
+                leg("NSE", BLOCK, "BUY", 200_000, 1000, "CARLYLE ASIA PARTNERS", symbol="TWO"),
+                leg("NSE", BLOCK, "BUY", 800_000, 1000, "OTHER BUYER", symbol="TWO"),
+                leg(
+                    "NSE",
+                    BULK,
+                    "SELL",
+                    1_000_000,
+                    1000,
+                    "MORGAN STANLEY ASIA (SINGAPORE) PTE.",
+                    symbol="THREE",
+                ),
+                leg("NSE", BULK, "BUY", 1_000_000, 1000, "SOME FUND", symbol="THREE"),
+                leg("NSE", BULK, "SELL", 10_000, 1000, "CARLYLE SMALL", symbol="FOUR"),
+                leg("NSE", BULK, "BUY", 10_000, 1000, "TINY BUYER", symbol="FOUR"),
+                leg("NSE", BLOCK, "SELL", 1_000_000, 1000, "ALPHA WAVE VENTURES II LP", symbol="WAVE"),
+                leg("NSE", BLOCK, "BUY", 1_000_000, 1000, "DOMESTIC INSTITUTION", symbol="WAVE"),
+                leg("NSE", BLOCK, "SELL", 1_000_000, 1000, "ALPHA-WAVE HOLDINGS", symbol="HYPHEN"),
+                leg("NSE", BLOCK, "BUY", 1_000_000, 1000, "J.P. MORGAN", symbol="HYPHEN"),
+            ],
+            50,
+        )[0]
+
+    def tickers(self, text):
+        kept = filter_by_party(self.rows(), party_terms(text))
+        return {row["ticker"] for row in kept}
+
+    def test_one_matching_party_keeps_the_whole_deal(self):
+        kept = filter_by_party(self.rows(), party_terms("carlyle"))
+        two = next(row for row in kept if row["ticker"] == "TWO")
+        self.assertIn("CARLYLE ASIA PARTNERS", two["buyers"])
+        self.assertIn("OTHER BUYER", two["buyers"])
+        self.assertIn("BLACKSTONE", two["sellers"])
+
+    def test_match_ignores_capitals_and_stays_above_the_minimum(self):
+        self.assertEqual(self.tickers("cArLyLe"), {"ONE", "TWO"})
+
+    def test_a_phrase_matches_the_name_it_sits_inside(self):
+        self.assertEqual(self.tickers("carlyle asia"), {"TWO"})
+        self.assertEqual(self.tickers("the carlyle"), {"ONE"})
+
+    def test_a_parenthetical_in_the_name_still_matches(self):
+        self.assertEqual(self.tickers("singapore"), {"THREE"})
+
+    def test_the_size_suffix_is_not_part_of_the_name(self):
+        self.assertEqual(self.tickers("cr"), set())
+        self.assertEqual(self.tickers("100.00"), set())
+
+    def test_several_keywords_match_if_any_one_hits(self):
+        self.assertEqual(self.tickers("blackstone; nowhere"), {"TWO"})
+        self.assertEqual(self.tickers("carlyle; singapore"), {"ONE", "TWO", "THREE"})
+
+    def test_a_blank_keyword_keeps_every_deal_above_the_minimum(self):
+        rows = self.rows()
+        self.assertEqual(filter_by_party(rows, []), rows)
+        self.assertEqual({row["ticker"] for row in rows}, {"ONE", "TWO", "THREE", "WAVE", "HYPHEN"})
+
+    def test_a_keyword_matches_when_the_name_has_a_space(self):
+        self.assertEqual(self.tickers("alphawave"), {"WAVE", "HYPHEN"})
+        self.assertEqual(self.tickers("alpha wave"), {"WAVE", "HYPHEN"})
+
+    def test_hyphens_slashes_and_periods_are_ignored(self):
+        self.assertEqual(self.tickers("alpha-wave"), {"WAVE", "HYPHEN"})
+        self.assertEqual(self.tickers("alpha/wave"), {"WAVE", "HYPHEN"})
+        self.assertEqual(self.tickers("j.p. morgan"), {"HYPHEN"})
+        self.assertEqual(self.tickers("jpmorgan"), {"HYPHEN"})
+
+    def test_nothing_matching_returns_no_deals(self):
+        self.assertEqual(self.tickers("kkr"), set())
 
 
 if __name__ == "__main__":

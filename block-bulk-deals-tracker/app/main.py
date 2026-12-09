@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
 from . import companies, market, news, predeal, results
-from .aggregate import build_rows
+from .aggregate import build_rows, filter_by_party, party_terms
 from .config import BSE_DATA_START, DEAL_WORKERS, NEWS_WINDOW_DAYS
 from .excel import build_workbook
 from .pdf import build_pdf
@@ -54,6 +54,9 @@ class TrackerRequest(BaseModel):
     market_delivery_1d: bool = False
     market_delivery_1w: bool = False
     market_delivery_1m: bool = False
+    # Matched against buyer and seller names. Blank leaves the deal list as it was.
+    # Since-listing ignores it: that search is per company, not per counterparty.
+    party_keyword: Optional[str] = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
     def check_period(self):
@@ -74,6 +77,12 @@ class TrackerRequest(BaseModel):
             if self.to_date < self.from_date:
                 raise ValueError("'To' date must not be earlier than 'From' date.")
         return self
+
+    def party_filter(self) -> str:
+        """Keywords that apply to this request, or "" when the filter is off."""
+        if self.since_listing:
+            return ""
+        return "; ".join(party_terms(self.party_keyword))
 
     @property
     def sections(self) -> dict:
@@ -129,6 +138,11 @@ def split_terms(text: str) -> list:
 
 
 def _resolve_companies(request: TrackerRequest) -> list:
+    # A buyer/seller search covers every company in the date range. The company
+    # box is not used at the same time.
+    if request.party_filter():
+        return []
+
     found, missing, ambiguous = [], [], []
 
     for key in request.company_keys or []:
@@ -288,6 +302,11 @@ def _build(request: TrackerRequest) -> Result:
         if not legs and errors:
             raise HTTPException(status_code=502, detail=" | ".join(errors))
         rows, stats = build_rows(legs, request.min_deal_size_cr)
+        # Size is already applied. A keyword then keeps a row when any one
+        # buyer or seller contains it. Since-listing never takes this path.
+        terms = party_terms(request.party_filter())
+        if terms:
+            rows = filter_by_party(rows, terms)
     else:
         rows, stats = [], {"self_trade_entities_excluded": 0}
 
@@ -379,6 +398,7 @@ def tracker(request: TrackerRequest):
             "min_deal_size_cr": request.min_deal_size_cr,
             "since_listing": request.since_listing,
             "company_count": len(result.chosen),
+            "party_keyword": request.party_filter(),
         },
     }
 
@@ -441,6 +461,7 @@ def tracker_pdf(request: TrackerRequest):
         "quarter_notes": result.quarter_notes,
         "sections": request.sections,
         "market_columns": request.market_columns,
+        "party_keyword": request.party_filter(),
     }
     return _attachment(
         build_pdf(result.rows, result.metrics, result.news, meta, result.quarters),

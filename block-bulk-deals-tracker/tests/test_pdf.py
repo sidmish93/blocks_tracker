@@ -215,6 +215,25 @@ class TheDocument(unittest.TestCase):
         }
         self.assertEqual(titles(market_only), [])
 
+    def test_a_buyer_seller_keyword_is_named_on_the_cover(self):
+        from reportlab.platypus import Paragraph
+
+        story = _story([DEAL], [QUOTE], [STORY], {**META, "party_keyword": "Carlyle"})
+        notes = [
+            flow.getPlainText()
+            for flow in story
+            if isinstance(flow, Paragraph) and flow.style.name == "note"
+        ]
+        self.assertIn("Buyer or seller matches Carlyle", notes)
+
+        plain = _story([DEAL], [QUOTE], [STORY], META)
+        plain_notes = [
+            flow.getPlainText()
+            for flow in plain
+            if isinstance(flow, Paragraph) and flow.style.name == "note"
+        ]
+        self.assertFalse(any(text.startswith("Buyer or seller matches") for text in plain_notes))
+
     def test_big_live_moves_are_flagged_beyond_three_percent(self):
         from app.pdf import _big_live_move
 

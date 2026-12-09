@@ -300,7 +300,14 @@ def _cover(meta) -> list:
             ]
         )
     )
-    return [Paragraph("Block &amp; Bulk Deals Tracker", TITLE), Spacer(1, 7), table]
+    blocks = [Paragraph("Block &amp; Bulk Deals Tracker", TITLE), Spacer(1, 7), table]
+    keyword = (meta.get("party_keyword") or "").strip()
+    if keyword:
+        blocks += [
+            Spacer(1, 6),
+            Paragraph(f"Buyer or seller matches {_escape(keyword)}", NOTE),
+        ]
+    return blocks
 
 
 # ------------------------------------------------------------- market section

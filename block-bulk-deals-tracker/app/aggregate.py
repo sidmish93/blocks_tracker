@@ -1,9 +1,14 @@
+import re
 from collections import defaultdict
 
 from .config import CRORE
 from .normalize import canonical, canonical_company, title_case_company
 from .refdata import bse_lookup, nse_lookup
 from .sources import BLOCK, BULK
+
+# The trailing "(12.50 cr)" is the party's size, not its name. A keyword has to
+# hit the name, so "cr" or a rupee figure does not match every deal.
+_PARTY_AMOUNT = re.compile(r"\s*\([\d,]+\.\d{2} cr\)$", re.IGNORECASE)
 
 BOTH = "Both Block and Bulk"
 TYPE_ORDER = {BULK: 0, BLOCK: 1, BOTH: 2}
@@ -113,6 +118,56 @@ class _PartyFeeds:
 def _format_parties(parties):
     ordered = sorted(parties, key=lambda party: -party["value"])
     return "; ".join(f"{party['name']} ({party['value'] / CRORE:,.2f} cr)" for party in ordered)
+
+
+def party_names(formatted: str) -> list:
+    """Counterparty names from a formatted buyers or sellers cell."""
+    names = []
+    for part in (formatted or "").split(";"):
+        name = _PARTY_AMOUNT.sub("", part.strip()).strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def party_terms(text: str) -> list:
+    """Keywords as typed. Several at a time, separated by semicolons."""
+    seen, terms = set(), []
+    for part in (text or "").split(";"):
+        term = " ".join(part.split())
+        key = term.casefold()
+        if term and key not in seen:
+            seen.add(key)
+            terms.append(term)
+    return terms
+
+
+def _party_key(text: str) -> str:
+    """Letters and digits only. Spaces, hyphens and other punctuation are ignored,
+    so 'alphawave', 'alpha wave' and 'alpha-wave' all match 'ALPHA-WAVE'."""
+    return "".join(ch for ch in (text or "").casefold() if ch.isalnum())
+
+
+def matches_party(row, terms) -> bool:
+    """True when any keyword sits inside any buyer or seller name."""
+    if not terms:
+        return True
+    needles = [key for key in (_party_key(term) for term in terms) if key]
+    if not needles:
+        return True
+    names = [
+        _party_key(name)
+        for side in ("buyers", "sellers")
+        for name in party_names(row.get(side) or "")
+    ]
+    return any(needle in name for needle in needles for name in names)
+
+
+def filter_by_party(rows, terms):
+    """Keep every deal when no keyword was given, so the usual search is unchanged."""
+    if not terms:
+        return rows
+    return [row for row in rows if matches_party(row, terms)]
 
 
 def _format_price(prices):

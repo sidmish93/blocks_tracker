@@ -110,6 +110,10 @@ class Resolution(unittest.TestCase):
             _resolve_companies(self.request(company="Bajaj; qwertyuiop asdfgh"))
         self.assertEqual(caught.exception.status_code, 404)
 
+    def test_a_buyer_seller_keyword_is_not_combined_with_a_company(self):
+        found = _resolve_companies(self.request(company="Delhivery", party_keyword="Alphawave"))
+        self.assertEqual(found, [])
+
 
 class Windows(unittest.TestCase):
     def setUp(self):
@@ -164,6 +168,22 @@ class Validation(unittest.TestCase):
     def test_the_range_cannot_run_backwards(self):
         with self.assertRaises(ValueError):
             TrackerRequest(from_date=date(2026, 6, 30), to_date=date(2026, 6, 1))
+
+    def test_a_buyer_seller_keyword_is_kept_on_a_custom_range(self):
+        request = TrackerRequest(
+            from_date=date(2026, 1, 1),
+            to_date=date(2026, 6, 30),
+            party_keyword=" Carlyle ; blackstone ; carlyle ",
+        )
+        self.assertEqual(request.party_filter(), "Carlyle; blackstone")
+
+    def test_since_listing_ignores_a_buyer_seller_keyword(self):
+        request = TrackerRequest(company="Delhivery", since_listing=True, party_keyword="Carlyle")
+        self.assertEqual(request.party_filter(), "")
+
+    def test_a_blank_keyword_changes_nothing(self):
+        request = TrackerRequest(from_date=date(2026, 6, 1), to_date=date(2026, 6, 30), party_keyword="  ;  ")
+        self.assertEqual(request.party_filter(), "")
 
 
 class Filenames(unittest.TestCase):
@@ -226,6 +246,65 @@ class Sections(unittest.TestCase):
                 include_deals=False,
                 include_market=True,
             )
+
+
+class PartyFilterOnTheBuild(unittest.TestCase):
+    def test_a_custom_range_keeps_only_deals_that_name_the_party(self):
+        from unittest.mock import patch
+
+        from app.main import _build
+        from app.sources import BLOCK, Leg
+
+        day = date(2026, 6, 30)
+
+        def deal(symbol, client):
+            common = dict(
+                exchange="NSE",
+                deal_type=BLOCK,
+                trade_date=day,
+                symbol=symbol,
+                security_name=f"{symbol} Limited",
+                scrip_code="1",
+                quantity=1_000_000,
+                price=1000,
+            )
+            return [
+                Leg(client=client, side="SELL", **common),
+                Leg(client="OTHER BUYER", side="BUY", **common),
+            ]
+
+        legs = deal("ONE", "THE CARLYLE GROUP") + deal("TWO", "BLACKSTONE")
+
+        with patch("app.main.fetch_all", lambda start, end, company=None: (legs, [])), patch(
+            "app.main.market.collect", lambda targets: ([], [])
+        ), patch("app.main.predeal.attach", lambda rows, targets: []), patch(
+            "app.main.news.collect", lambda targets: ([], [])
+        ), patch("app.main.results.collect", lambda targets: ([], [])):
+            matched = _build(
+                TrackerRequest(
+                    from_date=date(2026, 6, 1),
+                    to_date=date(2026, 6, 30),
+                    min_deal_size_cr=50,
+                    party_keyword="carlyle",
+                    include_market=False,
+                    include_news=False,
+                    include_quarters=False,
+                )
+            )
+            untouched = _build(
+                TrackerRequest(
+                    from_date=date(2026, 6, 1),
+                    to_date=date(2026, 6, 30),
+                    min_deal_size_cr=50,
+                    include_market=False,
+                    include_news=False,
+                    include_quarters=False,
+                )
+            )
+
+        self.assertEqual([row["ticker"] for row in matched.rows], ["ONE"])
+        self.assertEqual(matched.chosen, [])
+        self.assertEqual({row["ticker"] for row in untouched.rows}, {"ONE", "TWO"})
 
 
 if __name__ == "__main__":
