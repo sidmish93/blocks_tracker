@@ -4,13 +4,25 @@ import time
 from pathlib import Path
 
 from curl_cffi import requests
+from curl_cffi.const import CurlIpResolve, CurlOpt
 
 from .config import CACHE_DIR, REQUEST_TIMEOUT
 
-NSE_HOME = "https://www.nseindia.com/"
+# NSE answers www.nseindia.com and, since the 2026 move, www.nseindia.in.
+# A datacentre address is often refused on one of them and accepted on the other.
+NSE_HOMES = (
+    "https://www.nseindia.com/",
+    "https://www.nseindia.in/",
+)
+NSE_HOME = NSE_HOMES[0]
 NSE_REPORT_PAGE = "https://www.nseindia.com/report-detail/display-bulk-and-block-deals"
 
-# Bot / auth blocks and missing resources do not recover with retries.
+# Profiles that curl_cffi 0.17 can present. "chrome" is the current Chrome.
+# The hosted build used to pin 0.15, whose older fingerprint NSE now refuses.
+_NSE_PROFILES = ("chrome", "chrome146", "safari184")
+
+# A missing resource does not recover by trying again. NSE's 403 does, and that
+# path retries on its own; these statuses are final for the other clients.
 _NO_RETRY_STATUS = {401, 403, 404}
 
 # A curl handle cannot be shared between threads, and company metrics are fetched
@@ -25,22 +37,57 @@ def _new_session(impersonate: str = "chrome"):
     return session
 
 
-def nse_session():
-    """NSE serves its APIs only to clients that already hold page cookies."""
-    session = getattr(_local, "nse", None)
-    if session is None:
-        session = _new_session()
-        session.get(NSE_HOME, timeout=REQUEST_TIMEOUT)
-        session.get(NSE_REPORT_PAGE, timeout=REQUEST_TIMEOUT)
-        session.headers.update(
-            {"Referer": NSE_REPORT_PAGE, "Accept": "*/*", "X-Requested-With": "XMLHttpRequest"}
-        )
-        _local.nse = session
+def _refused_body(text: str) -> bool:
+    """Akamai sometimes answers 200 with a block page instead of the file."""
+    sample = (text or "").lstrip()[:1200].lower()
+    if not sample.startswith("<"):
+        return False
+    return "access denied" in sample or "edgesuite" in sample or "request blocked" in sample
+
+
+def nse_url_for_home(url: str, home: str) -> str:
+    """Keep the path, send it to whichever NSE host actually issued the cookies."""
+    root = home.rstrip("/")
+    for origin in ("https://www.nseindia.com", "https://www.nseindia.in"):
+        if url.startswith(origin):
+            return root + url[len(origin):]
+    return url
+
+
+def _new_nse_session(impersonate: str):
+    # Cloud hosts often reach NSE over IPv6, and that address is the one NSE refuses.
+    return requests.Session(
+        impersonate=impersonate,
+        curl_options={CurlOpt.IPRESOLVE: CurlIpResolve.V4},
+    )
+
+
+def _open_nse_session(impersonate: str, home: str):
+    """Cookies from the public pages. A 403 here means this jar must be thrown away."""
+    try:
+        session = _new_nse_session(impersonate)
+    except Exception:
+        return None
+    session.headers.update({"Accept-Language": "en-IN,en;q=0.9"})
+    report = home.rstrip("/") + "/report-detail/display-bulk-and-block-deals"
+    try:
+        home_response = session.get(home, timeout=REQUEST_TIMEOUT)
+        if home_response.status_code != 200:
+            return None
+        report_response = session.get(report, timeout=REQUEST_TIMEOUT)
+        if report_response.status_code != 200:
+            return None
+    except Exception:
+        return None
+    session.headers.update(
+        {"Referer": report, "Accept": "*/*", "X-Requested-With": "XMLHttpRequest"}
+    )
     return session
 
 
 def reset_nse_session():
     _local.nse = None
+    _local.nse_home = None
 
 
 def bse_session():
@@ -59,18 +106,44 @@ def bse_session():
 
 
 def nse_get_text(url: str, attempts: int = 3) -> str:
-    last_error = None
+    last_error = "HTTP 403"
     for attempt in range(attempts):
+        session = getattr(_local, "nse", None)
+        home = getattr(_local, "nse_home", None)
+        if session is None or not home:
+            shift = attempt % len(NSE_HOMES)
+            order = NSE_HOMES[shift:] + NSE_HOMES[:shift]
+            profile = _NSE_PROFILES[attempt % len(_NSE_PROFILES)]
+            session = None
+            home = None
+            for candidate in order:
+                opened = _open_nse_session(profile, candidate)
+                if opened is not None:
+                    session = opened
+                    home = candidate
+                    break
+            if session is None:
+                last_error = "HTTP 403"
+                if attempt + 1 < attempts:
+                    time.sleep(1 + attempt)
+                continue
         try:
-            response = nse_session().get(url, timeout=REQUEST_TIMEOUT)
-            if response.status_code == 200:
-                return response.text
-            last_error = f"HTTP {response.status_code}"
-            if response.status_code in _NO_RETRY_STATUS:
-                break
+            response = session.get(nse_url_for_home(url, home), timeout=REQUEST_TIMEOUT)
         except Exception as exc:  # network hiccups are common against NSE
             last_error = repr(exc)
+            reset_nse_session()
+            if attempt + 1 < attempts:
+                time.sleep(1 + attempt)
+            continue
+        if response.status_code == 200 and not _refused_body(response.text):
+            _local.nse = session
+            _local.nse_home = home
+            return response.text
+        last_error = f"HTTP {response.status_code}"
+        # This jar is the one NSE refused. The next attempt starts clean.
         reset_nse_session()
+        if response.status_code in {401, 404}:
+            break
         if attempt + 1 < attempts:
             time.sleep(1 + attempt)
     # Keep the message short for the UI — the full URL is noise for readers.
